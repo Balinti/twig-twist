@@ -1,0 +1,918 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Twig Twist - Free HTML5 Game</title>
+  <meta name="description" content="Play Twig Twist - Bounce to flip gravity and zigzag on twisting forest twigs and branches.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0b1020">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Twig Twist - Free HTML5 Game">
+  <meta property="og:description" content="Play Twig Twist - Bounce to flip gravity and zigzag on twisting forest twigs and branches.">
+  <meta property="og:url" content="https://balinti.github.io/twig-twist/">
+  <meta property="og:image" content="https://balinti.github.io/twig-twist/og.png">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Twig Twist - Free HTML5 Game">
+  <meta name="twitter:description" content="Play Twig Twist - Bounce to flip gravity and zigzag on twisting forest twigs and branches.">
+  <meta name="twitter:image" content="https://balinti.github.io/twig-twist/og.png">
+
+  <!-- AdSense -->
+  <link rel="preconnect" href="https://pagead2.googlesyndication.com" />
+  <link rel="preconnect" href="https://googleads.g.doubleclick.net" />
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #0b1020;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: flex-start;
+      font-family: 'Segoe UI', sans-serif;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #game-wrap {
+      position: relative;
+      width: 100%;
+      max-width: 420px;
+      height: 100vh;
+      max-height: 750px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      flex: 1;
+      cursor: pointer;
+    }
+    #seo-text {
+      color: #334;
+      font-size: 11px;
+      line-height: 1.5;
+      padding: 6px 12px;
+      text-align: center;
+      max-width: 420px;
+      flex-shrink: 0;
+    }
+    #challenge-banner {
+      display: none;
+      position: absolute;
+      top: 8px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(255,200,80,0.18);
+      border: 1px solid rgba(255,200,80,0.45);
+      color: #ffe084;
+      font-size: 13px;
+      padding: 4px 14px;
+      border-radius: 20px;
+      pointer-events: none;
+      white-space: nowrap;
+      z-index: 10;
+    }
+  </style>
+</head>
+<body>
+<div id="game-wrap">
+  <div id="challenge-banner"></div>
+  <canvas id="c"></canvas>
+  <div id="seo-text">
+    Twig Twist is a free browser hyper-casual game. Tap or press Space to flip your glowing beetle between the top and bottom of a forest twig rail. Dodge bark knots, cross gaps on the correct side, and collect sap drops to chain a score multiplier. How far can you travel before the forest trips you up?
+  </div>
+</div>
+
+<script>
+(function(){
+'use strict';
+
+// ─── CHALLENGE PARAM ───────────────────────────────────────────────────────
+const urlParams = new URLSearchParams(location.search);
+const challengeScore = parseInt(urlParams.get('challenge') || '0', 10);
+if (challengeScore > 0) {
+  const banner = document.getElementById('challenge-banner');
+  banner.textContent = `🏆 Beat ${challengeScore} to win this challenge!`;
+  banner.style.display = 'block';
+  setTimeout(() => { banner.style.display = 'none'; }, 6000);
+}
+
+// ─── CANVAS SETUP ──────────────────────────────────────────────────────────
+const wrap = document.getElementById('game-wrap');
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H, DPR;
+
+function resize() {
+  const rect = wrap.getBoundingClientRect();
+  W = rect.width;
+  H = rect.height - 44; // leave room for seo text
+  DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+resize();
+window.addEventListener('resize', () => { resize(); if (state !== 'playing') drawStatic(); });
+
+// ─── CONSTANTS ─────────────────────────────────────────────────────────────
+const BEETLE_X = 80;
+const RAIL_Y_FRAC = 0.5;
+const RAIL_THICK = 10;
+const BEETLE_R = 11;
+const KNOT_R = 13;
+const SAP_R = 8;
+const GAP_W = 70;
+
+// ─── STATE ─────────────────────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'gameover'
+let score, best, hue, shakeAmt, shakeTimer;
+let speed, dist, spawnTimer, spawnInterval;
+let multiplier, sapStreak, nearMissTimer;
+let beetleSide; // 0 = top of rail, 1 = bottom
+let flipAnim; // 0..1 transition
+let entities; // {type, x, side, w}
+let particles;
+let bgSilhouettes;
+let lastTime;
+let rallyScore; // for challenge
+
+function getBest() {
+  return parseInt(localStorage.getItem('twig_twist_best') || '0', 10);
+}
+function saveBest(s) {
+  localStorage.setItem('twig_twist_best', String(s));
+}
+
+function initGame() {
+  score = 0;
+  best = getBest();
+  hue = 120;
+  shakeAmt = 0;
+  shakeTimer = 0;
+  speed = 160; // px/s
+  dist = 0;
+  spawnTimer = 0;
+  spawnInterval = 1.8;
+  multiplier = 1;
+  sapStreak = 0;
+  nearMissTimer = 0;
+  beetleSide = 0;
+  flipAnim = 0;
+  entities = [];
+  particles = [];
+  bgSilhouettes = initSilhouettes();
+  lastTime = null;
+}
+
+function initSilhouettes() {
+  const arr = [];
+  for (let i = 0; i < 14; i++) {
+    arr.push({
+      x: Math.random() * 1200,
+      y: Math.random() * H * 0.9,
+      w: 18 + Math.random() * 40,
+      h: 60 + Math.random() * 100,
+      spd: 10 + Math.random() * 20,
+      type: Math.floor(Math.random() * 3)
+    });
+  }
+  return arr;
+}
+
+// ─── BEETLE POSITION ───────────────────────────────────────────────────────
+function getBeetleY() {
+  const railY = H * RAIL_Y_FRAC;
+  const offset = (RAIL_THICK / 2 + BEETLE_R);
+  const topY = railY - offset;
+  const botY = railY + offset;
+  const t = easeInOut(flipAnim);
+  if (beetleSide === 0) {
+    return lerp(botY, topY, t); // going from bot to top
+  } else {
+    return lerp(topY, botY, t);
+  }
+}
+
+function lerp(a, b, t) { return a + (b - a) * t; }
+function easeInOut(t) { return t < 0.5 ? 2*t*t : -1+(4-2*t)*t; }
+
+// ─── SPAWNING ──────────────────────────────────────────────────────────────
+let lastObstacleSide = -1;
+let consecutiveCount = 0;
+
+function spawnEntity() {
+  const railY = H * RAIL_Y_FRAC;
+  const r = Math.random();
+  if (r < 0.38) {
+    // sap drop
+    const side = Math.round(Math.random());
+    entities.push({ type: 'sap', x: W + SAP_R + 20, side, active: true });
+  } else if (r < 0.72) {
+    // knot - avoid unavoidable: don't put 3+ same side in a row
+    let side;
+    if (consecutiveCount >= 2) {
+      side = 1 - lastObstacleSide;
+      consecutiveCount = 0;
+    } else {
+      side = Math.round(Math.random());
+    }
+    if (side === lastObstacleSide) consecutiveCount++;
+    else consecutiveCount = 1;
+    lastObstacleSide = side;
+    entities.push({ type: 'knot', x: W + KNOT_R + 20, side, active: true });
+  } else {
+    // gap — mark which side is SAFE
+    const safeSide = Math.round(Math.random());
+    entities.push({ type: 'gap', x: W + GAP_W / 2 + 20, side: safeSide, w: GAP_W, active: true, passed: false });
+  }
+}
+
+// ─── PARTICLES ─────────────────────────────────────────────────────────────
+function burst(x, y, color, n, spd, life) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = spd * (0.4 + Math.random() * 0.8);
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s,
+      life: life * (0.6 + Math.random() * 0.6),
+      maxLife: life,
+      r: 2 + Math.random() * 3,
+      color
+    });
+  }
+}
+
+function nearMissParticles(x, y) {
+  for (let i = 0; i < 6; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 80,
+      vy: -40 - Math.random() * 60,
+      life: 0.5,
+      maxLife: 0.5,
+      r: 2,
+      color: '#ffe082'
+    });
+  }
+}
+
+// ─── MAIN LOOP ─────────────────────────────────────────────────────────────
+function loop(ts) {
+  if (state !== 'playing') return;
+  const dt = Math.min((ts - (lastTime || ts)) / 1000, 0.05);
+  lastTime = ts;
+
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+function update(dt) {
+  hue = (hue + dt * 18) % 360;
+  dist += speed * dt;
+  score = Math.floor(dist / 5);
+
+  // difficulty ramp
+  speed = 160 + dist * 0.06;
+  spawnInterval = Math.max(0.7, 1.8 - dist * 0.0005);
+
+  // flip animation
+  flipAnim = Math.min(1, flipAnim + dt * 7);
+
+  // screen shake
+  if (shakeTimer > 0) {
+    shakeTimer -= dt;
+    shakeAmt = shakeTimer > 0 ? 6 * (shakeTimer / 0.4) : 0;
+  }
+
+  // near miss timer
+  if (nearMissTimer > 0) nearMissTimer -= dt;
+
+  // spawn
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    spawnEntity();
+    spawnTimer = spawnInterval;
+  }
+
+  // move entities
+  const railY = H * RAIL_Y_FRAC;
+  const beetleY = getBeetleY();
+
+  for (let i = entities.length - 1; i >= 0; i--) {
+    const e = entities[i];
+    e.x -= speed * dt;
+
+    if (e.type === 'sap' && e.active) {
+      const ey = e.side === 0 ? railY - (RAIL_THICK/2 + SAP_R + 4) : railY + (RAIL_THICK/2 + SAP_R + 4);
+      const dx = BEETLE_X - e.x;
+      const dy = beetleY - ey;
+      if (dx*dx + dy*dy < (BEETLE_R + SAP_R) * (BEETLE_R + SAP_R)) {
+        e.active = false;
+        sapStreak++;
+        multiplier = Math.min(6, 1 + Math.floor(sapStreak / 3));
+        score += 10 * multiplier;
+        burst(e.x, ey, `hsl(${hue+60},100%,70%)`, 12, 120, 0.5);
+      }
+    }
+
+    if (e.type === 'knot' && e.active) {
+      const ey = e.side === 0 ? railY - (RAIL_THICK/2 + KNOT_R + 2) : railY + (RAIL_THICK/2 + KNOT_R + 2);
+      const dx = BEETLE_X - e.x;
+      const dy = beetleY - ey;
+      const dist2 = dx*dx + dy*dy;
+      const hitR = BEETLE_R + KNOT_R - 4;
+
+      if (dist2 < hitR * hitR) {
+        die();
+        return;
+      }
+      // near miss: same side, beetle passed close
+      if (e.x < BEETLE_X - KNOT_R && e.x > BEETLE_X - KNOT_R - 30) {
+        if (Math.abs(beetleY - ey) < BEETLE_R + KNOT_R + 18 && beetleY !== ey) {
+          if (nearMissTimer <= 0) {
+            score += 25 * multiplier;
+            nearMissTimer = 0.6;
+            nearMissParticles(BEETLE_X, beetleY);
+          }
+        }
+      }
+    }
+
+    if (e.type === 'gap' && e.active) {
+      const gapLeft = e.x - e.w / 2;
+      const gapRight = e.x + e.w / 2;
+      if (BEETLE_X > gapLeft && BEETLE_X < gapRight) {
+        // beetle is in the gap zone; must be on safe side
+        const safeBeetleY = e.side === 0
+          ? railY - (RAIL_THICK/2 + BEETLE_R)
+          : railY + (RAIL_THICK/2 + BEETLE_R);
+        const curSide = flipAnim > 0.5 ? beetleSide : 1 - beetleSide;
+        if (curSide !== e.side) {
+          die();
+          return;
+        }
+      }
+      if (!e.passed && e.x < BEETLE_X - 30) {
+        e.passed = true;
+        score += 5;
+      }
+    }
+
+    if (e.x < -120) entities.splice(i, 1);
+  }
+
+  // update particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 120 * dt;
+    p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // bg parallax
+  for (const s of bgSilhouettes) {
+    s.x -= s.spd * dt;
+    if (s.x + s.w < 0) {
+      s.x = W + s.w;
+      s.y = Math.random() * H * 0.85;
+    }
+  }
+}
+
+function die() {
+  state = 'gameover';
+  shakeAmt = 8; shakeTimer = 0.5;
+  burst(BEETLE_X, getBeetleY(), `hsl(${hue},100%,60%)`, 30, 200, 0.8);
+  burst(BEETLE_X, getBeetleY(), '#fff', 12, 300, 0.5);
+  if (score > best) { best = score; saveBest(best); }
+  setTimeout(renderGameOver, 50);
+}
+
+// ─── RENDER ────────────────────────────────────────────────────────────────
+function render() {
+  ctx.save();
+  // screen shake
+  if (shakeAmt > 0) {
+    ctx.translate(
+      (Math.random() - 0.5) * shakeAmt * 2,
+      (Math.random() - 0.5) * shakeAmt * 2
+    );
+  }
+
+  // background
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#0b1020');
+  bg.addColorStop(1, '#0d1a12');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // background silhouettes (trees/branches)
+  drawSilhouettes();
+
+  // rail
+  const railY = H * RAIL_Y_FRAC;
+  drawRail(railY);
+
+  // entities
+  for (const e of entities) {
+    if (!e.active && e.type !== 'gap') continue;
+    drawEntity(e, railY);
+  }
+
+  // beetle
+  drawBeetle(getBeetleY());
+
+  // particles
+  for (const p of particles) {
+    const alpha = p.life / p.maxLife;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * alpha, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // HUD
+  drawHUD();
+
+  ctx.restore();
+}
+
+function drawSilhouettes() {
+  ctx.save();
+  ctx.globalAlpha = 0.08;
+  for (const s of bgSilhouettes) {
+    ctx.fillStyle = `hsl(${hue + 60}, 30%, 40%)`;
+    if (s.type === 0) {
+      // tree trunk
+      ctx.fillRect(s.x, s.y, s.w * 0.3, s.h);
+      ctx.beginPath();
+      ctx.arc(s.x + s.w * 0.15, s.y, s.w * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (s.type === 1) {
+      // branch
+      ctx.fillRect(s.x, s.y + s.h * 0.45, s.w, s.h * 0.1);
+      for (let b = 0; b < 3; b++) {
+        ctx.fillRect(s.x + s.w * b * 0.3, s.y, s.w * 0.08, s.h * 0.5);
+      }
+    } else {
+      // fern-ish shape
+      ctx.beginPath();
+      for (let k = 0; k < 5; k++) {
+        const bx = s.x + s.w * k / 4;
+        const by = s.y + s.h;
+        ctx.moveTo(bx, by);
+        ctx.quadraticCurveTo(bx + (Math.random() - 0.5) * s.w, by - s.h * (0.5 + Math.random() * 0.5), bx + (Math.random() - 0.5) * 12, by - s.h);
+      }
+      ctx.strokeStyle = `hsl(${hue + 60}, 30%, 40%)`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawRail(railY) {
+  // main rail
+  ctx.save();
+  const rg = ctx.createLinearGradient(0, railY - RAIL_THICK/2, 0, railY + RAIL_THICK/2);
+  rg.addColorStop(0, `hsl(${hue}, 60%, 45%)`);
+  rg.addColorStop(0.5, `hsl(${hue}, 70%, 60%)`);
+  rg.addColorStop(1, `hsl(${hue}, 60%, 35%)`);
+  ctx.fillStyle = rg;
+  ctx.beginPath();
+  ctx.roundRect(0, railY - RAIL_THICK/2, W, RAIL_THICK, 4);
+  ctx.fill();
+
+  // glow
+  ctx.shadowColor = `hsl(${hue}, 100%, 65%)`;
+  ctx.shadowBlur = 14;
+  ctx.strokeStyle = `hsl(${hue}, 90%, 70%)`;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, railY);
+  ctx.lineTo(W, railY);
+  ctx.stroke();
+  ctx.restore();
+
+  // bark texture marks
+  ctx.save();
+  ctx.globalAlpha = 0.18;
+  for (let bx = (dist % 60); bx < W; bx += 60) {
+    ctx.fillStyle = `hsl(${hue}, 30%, 25%)`;
+    ctx.fillRect(bx, railY - RAIL_THICK/2 + 2, 3, RAIL_THICK - 4);
+  }
+  ctx.restore();
+}
+
+function drawBeetle(by) {
+  ctx.save();
+  const bx = BEETLE_X;
+
+  // trail glow
+  ctx.globalAlpha = 0.18;
+  for (let t = 1; t <= 3; t++) {
+    ctx.beginPath();
+    ctx.arc(bx - t * 8, by, BEETLE_R * (1 - t * 0.18), 0, Math.PI * 2);
+    ctx.fillStyle = `hsl(${hue}, 100%, 65%)`;
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // body glow
+  ctx.shadowColor = `hsl(${hue}, 100%, 70%)`;
+  ctx.shadowBlur = 20;
+
+  // body
+  ctx.fillStyle = `hsl(${hue}, 90%, 55%)`;
+  ctx.beginPath();
+  ctx.ellipse(bx, by, BEETLE_R, BEETLE_R * 0.8, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // shell pattern
+  ctx.fillStyle = `hsl(${hue + 30}, 80%, 70%)`;
+  ctx.beginPath();
+  ctx.ellipse(bx - 1, by, BEETLE_R * 0.55, BEETLE_R * 0.55, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // eyes
+  ctx.fillStyle = '#fff';
+  ctx.shadowBlur = 4;
+  ctx.beginPath();
+  ctx.arc(bx + 7, by - 3, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(bx + 8, by - 3, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // legs (6 little lines)
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = `hsl(${hue}, 70%, 65%)`;
+  ctx.lineWidth = 1.5;
+  const legDirs = [[-1, -1], [0, -1.1], [1, -1]];
+  for (const [ox, dy] of legDirs) {
+    const lx = bx + ox * 5;
+    ctx.beginPath();
+    ctx.moveTo(lx, by + BEETLE_R * 0.5);
+    ctx.lineTo(lx - 5, by + BEETLE_R * 0.8 + dy * 4);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(lx, by - BEETLE_R * 0.5);
+    ctx.lineTo(lx - 5, by - BEETLE_R * 0.8 + dy * 4);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawEntity(e, railY) {
+  ctx.save();
+  if (e.type === 'sap') {
+    const ey = e.side === 0
+      ? railY - (RAIL_THICK/2 + SAP_R + 4)
+      : railY + (RAIL_THICK/2 + SAP_R + 4);
+    ctx.shadowColor = `hsl(${hue + 80}, 100%, 70%)`;
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = `hsl(${hue + 80}, 90%, 60%)`;
+    ctx.beginPath();
+    ctx.arc(e.x, ey, SAP_R, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.beginPath();
+    ctx.arc(e.x - 2, ey - 2, SAP_R * 0.35, 0, Math.PI * 2);
+    ctx.fill();
+    // drip line
+    ctx.strokeStyle = `hsl(${hue + 80}, 70%, 55%)`;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([2, 4]);
+    ctx.beginPath();
+    ctx.moveTo(e.x, e.side === 0 ? ey + SAP_R : ey - SAP_R);
+    ctx.lineTo(e.x, railY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  if (e.type === 'knot') {
+    const ey = e.side === 0
+      ? railY - (RAIL_THICK/2 + KNOT_R + 2)
+      : railY + (RAIL_THICK/2 + KNOT_R + 2);
+    ctx.shadowColor = '#ff4040';
+    ctx.shadowBlur = 18;
+    // spike shape
+    ctx.fillStyle = '#7c3b10';
+    ctx.beginPath();
+    ctx.arc(e.x, ey, KNOT_R, 0, Math.PI * 2);
+    ctx.fill();
+    // spikes
+    ctx.fillStyle = '#b05a18';
+    const spikes = 5;
+    for (let s = 0; s < spikes; s++) {
+      const a = (s / spikes) * Math.PI * 2 - Math.PI/2;
+      const sx = e.x + Math.cos(a) * KNOT_R;
+      const sy = ey + Math.sin(a) * KNOT_R;
+      const tx = e.x + Math.cos(a) * (KNOT_R + 8);
+      const ty = ey + Math.sin(a) * (KNOT_R + 8);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(tx, ty);
+      const la = a + Math.PI / 2;
+      ctx.lineTo(e.x + Math.cos(la) * 3, ey + Math.sin(la) * 3);
+      ctx.fill();
+    }
+    // dark ring
+    ctx.strokeStyle = '#ff6060';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(e.x, ey, KNOT_R - 2, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  if (e.type === 'gap') {
+    const gapLeft = e.x - e.w / 2;
+    const gapRight = e.x + e.w / 2;
+    // draw gap warning — broken rail sections
+    ctx.globalAlpha = 0.85;
+    // left rail end
+    const rg1 = ctx.createLinearGradient(0, railY - RAIL_THICK/2, 0, railY + RAIL_THICK/2);
+    rg1.addColorStop(0, `hsl(${hue}, 60%, 45%)`);
+    rg1.addColorStop(1, `hsl(${hue}, 60%, 35%)`);
+    // edge indicators
+    ctx.strokeStyle = '#ff8844';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(gapLeft, railY - RAIL_THICK/2 - 4);
+    ctx.lineTo(gapLeft, railY + RAIL_THICK/2 + 4);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(gapRight, railY - RAIL_THICK/2 - 4);
+    ctx.lineTo(gapRight, railY + RAIL_THICK/2 + 4);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Safe side indicator arrow
+    const arrowY = e.side === 0
+      ? railY - RAIL_THICK/2 - 20
+      : railY + RAIL_THICK/2 + 20;
+    const midX = e.x;
+    ctx.fillStyle = `hsl(${hue + 60}, 100%, 65%)`;
+    ctx.shadowColor = `hsl(${hue + 60}, 100%, 70%)`;
+    ctx.shadowBlur = 8;
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(e.side === 0 ? '▲' : '▼', midX, arrowY);
+  }
+
+  ctx.restore();
+}
+
+function drawHUD() {
+  ctx.save();
+  // score
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 28px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.shadowColor = `hsl(${hue}, 100%, 60%)`;
+  ctx.shadowBlur = 10;
+  ctx.fillText(score, W / 2, 14);
+
+  // multiplier
+  if (multiplier > 1) {
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillStyle = `hsl(${hue + 60}, 100%, 65%)`;
+    ctx.shadowBlur = 8;
+    ctx.fillText(`×${multiplier}`, W / 2, 48);
+  }
+
+  // near miss flash
+  if (nearMissTimer > 0) {
+    ctx.globalAlpha = nearMissTimer / 0.6;
+    ctx.fillStyle = '#ffe082';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('NEAR MISS! +' + (25 * multiplier), W / 2, 72);
+  }
+
+  ctx.restore();
+}
+
+// ─── SCREENS ───────────────────────────────────────────────────────────────
+function drawStatic() {
+  if (state === 'start') drawStart();
+  else if (state === 'gameover') renderGameOver();
+}
+
+function drawStart() {
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#0b1020');
+  bg.addColorStop(1, '#0d1a12');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  const railY = H * RAIL_Y_FRAC;
+  drawRail(railY);
+
+  // title
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = `hsl(120, 100%, 60%)`;
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 42px sans-serif';
+  ctx.fillText('TWIG TWIST', W / 2, H * 0.22);
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.font = '17px sans-serif';
+  ctx.fillText('Flip your beetle across the rail', W / 2, H * 0.33);
+  ctx.fillText('to dodge knots and collect sap!', W / 2, H * 0.38);
+
+  // tutorial icons
+  drawTutorialItem(W / 2 - 70, H * 0.58, '🪲', 'You', '#8f8');
+  drawTutorialItem(W / 2, H * 0.58, '●', 'Sap', '#ffe082');
+  drawTutorialItem(W / 2 + 70, H * 0.58, '⬟', 'Knot', '#f88');
+
+  ctx.shadowColor = `hsl(120, 100%, 60%)`;
+  ctx.shadowBlur = 16;
+  ctx.fillStyle = '#7fffb0';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText('TAP TO START', W / 2, H * 0.74);
+
+  const b = getBest();
+  if (b > 0) {
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.font = '14px sans-serif';
+    ctx.fillText(`Best: ${b}`, W / 2, H * 0.82);
+  }
+  ctx.restore();
+}
+
+function drawTutorialItem(x, y, icon, label, color) {
+  ctx.fillStyle = color;
+  ctx.font = '22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(icon, x, y);
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.font = '12px sans-serif';
+  ctx.fillText(label, x, y + 20);
+}
+
+function renderGameOver() {
+  render();
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.72)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.shadowColor = '#f44';
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = '#ff8080';
+  ctx.font = 'bold 36px sans-serif';
+  ctx.fillText('GAME OVER', W / 2, H * 0.3);
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 54px sans-serif';
+  ctx.fillText(score, W / 2, H * 0.44);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.font = '16px sans-serif';
+  ctx.fillText(`Best: ${best}`, W / 2, H * 0.54);
+
+  if (score === best && score > 0) {
+    ctx.fillStyle = '#ffe082';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.shadowColor = '#ffe082';
+    ctx.shadowBlur = 12;
+    ctx.fillText('🏆 NEW BEST!', W / 2, H * 0.6);
+    ctx.shadowBlur = 0;
+  }
+
+  // challenge beat?
+  if (challengeScore > 0) {
+    const beatIt = score > challengeScore;
+    ctx.fillStyle = beatIt ? '#7fffb0' : '#ff8080';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText(beatIt ? `✓ Beat the challenge (${challengeScore})!` : `✗ Challenge: ${challengeScore}`, W / 2, H * 0.65);
+  }
+
+  ctx.fillStyle = '#7fffb0';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.shadowColor = `hsl(120, 100%, 60%)`;
+  ctx.shadowBlur = 14;
+  ctx.fillText('TAP TO RETRY', W / 2, H * 0.74);
+
+  // share button area (drawn)
+  drawShareButton();
+
+  ctx.restore();
+}
+
+function drawShareButton() {
+  const bx = W / 2, by = H * 0.86;
+  const bw = 140, bh = 36;
+  ctx.fillStyle = 'rgba(100,200,120,0.2)';
+  ctx.strokeStyle = '#7fffb0';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(bx - bw/2, by - bh/2, bw, bh, 18);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#7fffb0';
+  ctx.font = '14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('📤 Share Score', bx, by);
+}
+
+function isShareButtonHit(px, py) {
+  const bx = W / 2, by = H * 0.86;
+  const bw = 140, bh = 36;
+  return px > bx - bw/2 && px < bx + bw/2 && py > by - bh/2 && py < by + bh/2;
+}
+
+function doShare() {
+  const url = `https://balinti.github.io/twig-twist/?challenge=${score}`;
+  const text = `I scored ${score} in Twig Twist! Can you beat me?\n${url}`;
+  if (navigator.share) {
+    navigator.share({ title: 'Twig Twist', text, url }).catch(() => {});
+  } else {
+    navigator.clipboard.writeText(text).then(() => {
+      alert('Challenge link copied to clipboard!');
+    }).catch(() => {
+      prompt('Copy this link:', url);
+    });
+  }
+}
+
+// ─── INPUT ─────────────────────────────────────────────────────────────────
+function handleInput(px, py) {
+  if (state === 'start') {
+    state = 'playing';
+    initGame();
+    requestAnimationFrame(loop);
+    return;
+  }
+  if (state === 'gameover') {
+    if (px !== null && isShareButtonHit(px, py)) {
+      doShare();
+      return;
+    }
+    state = 'start';
+    drawStart();
+    return;
+  }
+  if (state === 'playing') {
+    // flip
+    beetleSide = 1 - beetleSide;
+    flipAnim = 0;
+    burst(BEETLE_X, getBeetleY(), `hsl(${hue}, 100%, 80%)`, 5, 60, 0.25);
+  }
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const px = (e.clientX - rect.left) * (W / rect.width);
+  const py = (e.clientY - rect.top) * (H / rect.height);
+  handleInput(px, py);
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    handleInput(null, null);
+  }
+});
+
+// ─── BOOT ──────────────────────────────────────────────────────────────────
+best = getBest();
+drawStart();
+
+})();
+</script>
+</body>
+</html>
